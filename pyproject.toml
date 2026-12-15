@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autoforecast"
+version = "0.1.0"
+description = "Explainable automatic time-series forecasting: SARIMA, Prophet, LightGBM, regularized linear regression and LSTM compared under one rolling-origin protocol."
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "pandas",
+    "scipy",
+    "scikit-learn",
+    "statsmodels",
+    "statsforecast",
+    "lightgbm",
+    "prophet",
+    "optuna",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+lstm = ["torch"]
+dev = ["pytest", "duckdb"]
+
+[tool.setuptools.packages.find]
+include = ["autoforecast*"]

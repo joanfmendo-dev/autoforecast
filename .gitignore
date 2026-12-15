@@ -1,0 +1,26 @@
+# hidden folders
+.git/
+.idea/
+.ipynb_checkpoints/
+.venv/
+__pycache__/
+*.egg-info/
+datasets/
+reports/
+# files and documents
+/config.json
+/poetry.lock
+/miscel*.*
+/*.ipynb
+uv.lock
+
+# Mac
+.DS_Store
+
+# Windows
+Thumbs.db
+*.catalog.yaml
+*.tfstate*
+*.tfvars
+.terraform/
+*.personal.md
