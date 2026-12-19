@@ -33,11 +33,17 @@ families (cheapest first). `models=[...]` restricts families. Typical wall time 
 
 ## Install
 ```
-pip install -e .            # core
-pip install -e .[lstm]      # + torch
+pip install -e .            # everything, including PyTorch (LSTM)
+pip install -e .[dev]       # + pytest and JupyterLab for the tutorial notebook
 ```
-On a CPU-only server (e.g. Azure) install the CPU wheel first: `pip install torch --index-url https://download.pytorch.org/whl/cpu`.
-Without torch the LSTM family is skipped and the report says so.
+On a CPU-only server (e.g. Azure) install the small CPU wheel *before* the package:
+`pip install torch --index-url https://download.pytorch.org/whl/cpu`, then `pip install -e .`.
+If PyTorch cannot be imported for some reason, the LSTM family is skipped and the report says so.
+
+## Reading data
+`autoforecast.db_tools.MySQLtools(csv_path, table_name="data", **read_csv_kwargs)` loads a CSV into an in-memory SQLite table so you can
+aggregate with SQL (`read_mysql_df(query)` returns a DataFrame; queries use the SQLite dialect). Excel files are read with
+`pd.read_excel(...)` (needs `openpyxl`, installed with the package).
 
 ## Not in this version
 External variables, hierarchical/multiple series, web UI.

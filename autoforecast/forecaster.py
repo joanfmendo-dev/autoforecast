@@ -57,10 +57,23 @@ class Result:
     explanations: Dict[str, list] = field(default_factory=dict)
     skipped: Dict[str, str] = field(default_factory=dict)
     raw_index: tuple = ()
+    raw_head: Optional[pd.DataFrame] = None     # first rows of the input exactly as received
+    n_raw_rows: int = 0
 
     def save_report(self, out_dir, filename="report.md"):
         from .report import write_report
         return write_report(self, out_dir, filename)
+
+    def model_forecasts(self, names=None) -> pd.DataFrame:
+        """Forecast of every fitted model (not only the winner) from the last observation, original scale."""
+        ctx, T = self.ctx, self.ctx.T
+        cols = {}
+        for k, m in self.models.items():
+            if names is not None and k not in names:
+                continue
+            m.fit(T - 1)
+            cols[k] = ctx.to_y(np.asarray(m.predict(), float))
+        return pd.DataFrame(cols, index=self.forecast.index)
 
     def summary(self) -> str:
         r = self.leaderboard.iloc[0]
@@ -84,6 +97,13 @@ class AutoForecaster:
         fams = cfg.families()
 
         # ---------------- data ----------------------------------------------------------------
+        try:
+            if isinstance(data, pd.DataFrame):
+                raw_head = data[[c for c in (date_col, value_col) if c is not None]].head(6).copy()
+            else:
+                raw_head = pd.Series(data).head(6).rename_axis("timestamp").to_frame("value")
+        except Exception:
+            raw_head = None
         prep = prepare(data, cfg, log, date_col, value_col)
         y, info, freq = prep.y, prep.info, prep.freq
         raw_range = (y.index[0], y.index[-1], len(y))
@@ -174,7 +194,7 @@ class AutoForecaster:
             except ImportError as e:
                 skipped[fam] = f"package not installed ({e.name})"
                 log.warn("search", f"{fam} skipped", "not run", skipped[fam],
-                         "install the optional dependency, e.g. pip install autoforecast[lstm]")
+                         "install PyTorch (pip install torch)")
                 continue
             first = plan.tune[0] if plan.tune else plan.backtest[0]
             if m.min_obs() > first + 1:
@@ -309,7 +329,8 @@ class AutoForecaster:
         timings["total"] = time.time() - t_start
         res = Result(forecast=out, leaderboard=lb, winner=winner, decisions=log, cfg=cfg, ctx=ctx, plan=plan,
                      history=y, models=run, preds=preds, tie_rows=tie_rows, coverage=cov, per_horizon=ph,
-                     timings=timings, explanations=explanations, skipped=skipped, raw_index=raw_range)
+                     timings=timings, explanations=explanations, skipped=skipped, raw_index=raw_range,
+                     raw_head=raw_head, n_raw_rows=len(data))
         res.actual = actual
         res.ens_members = ens_members
         res.interval_q = {lev: conformal_q(E_sel, lev) for lev in cfg.interval_levels}

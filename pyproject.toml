@@ -18,11 +18,12 @@ dependencies = [
     "prophet",
     "optuna",
     "matplotlib",
+    "torch",
+    "openpyxl",
 ]
 
 [project.optional-dependencies]
-lstm = ["torch"]
-dev = ["pytest", "duckdb"]
+dev = ["pytest", "jupyterlab"]
 
 [tool.setuptools.packages.find]
 include = ["autoforecast*"]

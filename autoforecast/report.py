@@ -189,6 +189,160 @@ def fig_trials(trials, path):
     return True
 
 
+
+def fig_windows(res, path):
+    """Timeline: which part of the history is used for tuning, selection and test."""
+    ctx, pl, H = res.ctx, res.plan, res.ctx.H
+    fig, ax = plt.subplots(figsize=(9, 3.2))
+    ax.plot(ctx.index, ctx.y, color=MUTED, lw=0.9)
+    lo, hi = float(np.nanmin(ctx.y)), float(np.nanmax(ctx.y))
+    pad = 0.06 * (hi - lo + 1e-9)
+    for origins, col, nm in ((pl.tune, YELLOW, "tuning"), (pl.select, BLUE, "selection"), (pl.test, ORANGE, "test (untouched)")):
+        for i, o in enumerate(origins):
+            ax.axvspan(ctx.index[o + 1], ctx.index[min(o + H, ctx.T - 1)], color=col, alpha=0.35, lw=0,
+                       label=nm if i == 0 else None)
+    ax.set_ylim(lo - pad, hi + pad)
+    ax.legend(frameon=False, fontsize=8, ncol=3, loc="upper center", bbox_to_anchor=(0.5, -0.08))
+    _style(ax, "Evaluation windows: tuning < selection < test, never overlapping", ylabel="value")
+    _save(fig, path)
+
+
+def fig_acf(res, path):
+    """ACF of the series and of the (seasonally) differenced series, with the 95% noise band."""
+    from statsmodels.tsa.stattools import acf
+    ctx = res.ctx
+    z = ctx.z[: max(10, ctx.T - ctx.H * len(res.plan.test))]
+    p = int(round(ctx.p_main)) if ctx.p_main and ctx.p_main >= 2 and ctx.p_main <= 60 and len(z) > 4 * ctx.p_main else None
+    panels = [("ACF of the series", z)]
+    if p:
+        panels.append((f"ACF after differencing at lag {p}", z[p:] - z[:-p]))
+    else:
+        panels.append(("ACF after first difference", np.diff(z)))
+    nl = int(min(max(3 * (p or 7), 20), len(z) // 2 - 1))
+    fig, axes = plt.subplots(1, 2, figsize=(9, 2.8), sharey=True)
+    for ax, (t, v) in zip(axes, panels):
+        a = acf(v, nlags=min(nl, len(v) // 2 - 1), fft=True)
+        ax.bar(range(1, len(a)), a[1:], color=BLUE, width=0.6, zorder=3)
+        b = 1.96 / np.sqrt(len(v))
+        ax.axhspan(-b, b, color=GRID, alpha=0.8, lw=0, zorder=0)
+        if p:
+            for k in range(p, len(a), p):
+                ax.axvline(k, color=ORANGE, lw=0.6, ls=":")
+        _style(ax, t, xlabel="lag (steps)")
+    _save(fig, path)
+    return True
+
+
+def fig_seasonal_profile(res, path):
+    """Average shape of the main cycle (deviation from a centred moving average)."""
+    ctx = res.ctx
+    p = ctx.p_main
+    if not p or p < 2 or p > 60 or abs(p - round(p)) > 1e-6 or ctx.T < 4 * p:
+        return False
+    p = int(round(p))
+    z = pd.Series(ctx.z)
+    dev = (z - z.rolling(p, center=True).mean()).to_numpy()
+    ph = np.arange(ctx.T) % p
+    m = np.array([np.nanmean(dev[ph == k]) for k in range(p)])
+    s = np.array([np.nanstd(dev[ph == k]) for k in range(p)])
+    names = None
+    if ctx.info.unit == "day" and p == 7:
+        names = list(pd.Series(ctx.index[ph == k][0] for k in range(p)).dt.day_name().str[:3])
+    elif ctx.info.unit == "month" and p == 12:
+        names = list(pd.Series(ctx.index[ph == k][0] for k in range(p)).dt.month_name().str[:3])
+    fig, ax = plt.subplots(figsize=(8, 2.8))
+    x = np.arange(p)
+    ax.bar(x, m, color=[BLUE if v >= 0 else ORANGE for v in m], width=0.7)
+    ax.errorbar(x, m, yerr=s, fmt="none", ecolor=MUTED, lw=0.8, capsize=2)
+    if names:
+        ax.set_xticks(x)
+        ax.set_xticklabels(names)
+    _style(ax, f"Typical shape of the {p}-step cycle (mean ± 1 SD)", xlabel="position in the cycle", ylabel="vs. moving average")
+    _save(fig, path)
+    return True
+
+
+def fig_model_window(res, name, path):
+    """One model against the actuals on the most recent evaluation windows (test, or selection if no test)."""
+    ctx, pl, H = res.ctx, res.plan, res.ctx.H
+    n_sel = len(pl.select)
+    idxs = list(range(len(pl.backtest)))[-2:]
+    os_ = [pl.backtest[i] for i in idxs]
+    nb = res.leaderboard[res.leaderboard.family == "naive"].sort_values("select_mase").iloc[0].model
+    lo = max(0, os_[0] - 2 * H)
+    hi = os_[-1] + H + 1
+    fig, ax = plt.subplots(figsize=(9, 2.8))
+    ax.plot(ctx.index[lo:hi], ctx.y[lo:hi], color=MUTED, lw=1.2, label="actual")
+    for j, (i, o) in enumerate(zip(idxs, os_)):
+        ax.plot(ctx.index[o + 1: o + 1 + H], res.preds[nb][i], color=AQUA, lw=1.1, ls="--", label=f"{nb} (benchmark)" if j == 0 else None)
+        ax.plot(ctx.index[o + 1: o + 1 + H], res.preds[name][i], color=BLUE, lw=1.8, label=name if j == 0 else None)
+    row = res.leaderboard[res.leaderboard.model == name].iloc[0]
+    ax.legend(frameon=False, fontsize=8, ncol=3)
+    _style(ax, f"{name}: forecasts made from the origins of the latest windows (test MASE {row.test_mase:.2f})")
+    _save(fig, path)
+
+
+def fig_all_models(res, path):
+    ctx, pl, H = res.ctx, res.plan, res.ctx.H
+    n_sel = len(pl.select)
+    i = len(pl.backtest) - 1
+    o = pl.backtest[i]
+    lo = max(0, o - 2 * H)
+    fig, ax = plt.subplots(figsize=(9, 3.6))
+    ax.plot(ctx.index[lo: o + H + 1], ctx.y[lo: o + H + 1], color=INK, lw=1.6, label="actual")
+    pool = iter([ORANGE, AQUA, YELLOW, MAGENTA, "#7b61ff", "#8d6e63", "#2d9cdb"])
+    greys = iter(["#999999", "#bbbbbb", "#777777"])
+    for k in res.leaderboard.sort_values("select_mase").model:
+        fam = res.leaderboard.set_index("model").family[k]
+        col = BLUE if k == res.winner else (next(greys, "#aaaaaa") if fam == "naive" else next(pool, "#444444"))
+        ax.plot(ctx.index[o + 1: o + 1 + H], res.preds[k][i], lw=1.3, color=col, ls="-" if k == res.winner else "--",
+                label=k + (" ★" if k == res.winner else ""))
+    ax.axvline(ctx.index[o], color=GRID, lw=1)
+    ax.legend(frameon=False, fontsize=7, ncol=4, loc="upper center", bbox_to_anchor=(0.5, -0.08))
+    _style(ax, f"All models, same {'test' if pl.test else 'selection'} window (origin {ctx.index[o].date()})")
+    _save(fig, path)
+
+
+FAMILY_NOTES = {
+    "linear": dict(
+        data="The series is turned into a **regression table**: one row per forecast origin, with the last L values "
+             "(relative to a local level), values one and two cycles back, and calendar-phase columns. The target is the value "
+             "h steps ahead minus the local level, and a separate model is fitted for each horizon h.",
+        opt="Elastic-net regularisation path: a grid of L1/L2 mixes x 13 penalty strengths, scored by MASE on a few horizons "
+            "across the tuning windows. The best pair is refitted for every horizon."),
+    "lightgbm": dict(
+        data="The table is **stacked**: every origin appears once per horizon step, and `horizon` becomes a feature, so one "
+             "boosted-tree model serves all steps. Targets are relative to a local level, as in the linear model.",
+        opt="Optuna with the TPE sampler and pruning over leaves, learning rate, trees, leaf size, feature fraction, L2 penalty "
+            "and loss (L1/L2), judged by MASE on the tuning windows."),
+    "sarima": dict(
+        data="The series is **differenced** (seasonal D and regular d, chosen from seasonal strength and the KPSS test) so it "
+             "becomes stationary; long cycles are carried by **Fourier regressor columns** added to the data.",
+        opt="Orders (p,q,P,Q) start from what the ACF/PACF of the differenced series suggest, then a stepwise search minimises AICc; "
+            "the best three are re-ranked by MASE on the tuning windows."),
+    "prophet": dict(
+        data="Prophet needs a two-column table named **`ds` / `y`**; the library passes the (transformed) series, capped at "
+             "the most recent 2,000 observations, plus the detected seasonalities.",
+        opt="Optuna over trend flexibility (changepoint prior), seasonality strength (seasonality prior) and additive vs. "
+            "multiplicative seasonality, judged by MASE on the tuning windows."),
+    "lstm": dict(
+        data="The series becomes a **3-D array** (examples x steps x variables): sliding windows, normalised per window, with "
+             "sin/cos calendar-phase columns added at every step.",
+        opt="Optuna over hidden size, learning rate, window length and dropout with a few epochs each; the winner is retrained with "
+            "early stopping on several seeds and the median forecast is used."),
+}
+
+READING_GUIDE = """> **How to read this report.** Sections 3-4 show what the tool did to your data and what it learned about the series. \
+Section 5 explains how models are judged, section 6 shows each family (what it does to the data, how it was tuned, what it \
+predicted), and section 7 explains the choice. Every automatic decision lists its *evidence*, the *rule* applied and the \
+*alternatives* not taken.
+>
+> - **Windows:** the tool pretends to forecast several past periods of {H} steps, using only the data before each one.
+> - **MASE:** forecast error divided by the error of a seasonal-naive forecast on the training data; below 1 is better than that benchmark.
+> - **Tuning / selection / test:** tuning windows set hyperparameters, selection windows choose the winner, test windows are never used for any decision and give the honest score.
+> - **Tie rule:** if two models are statistically indistinguishable, the simpler one wins.
+"""
+
 # ------------------------------------------------------------------------------------------ text
 def _decisions_md(log, scope):
     rows = log.scope(scope)
@@ -222,11 +376,16 @@ def write_report(res, out_dir, filename="report.md"):
     fig_leaderboard(res, figs / "leaderboard.png")
     fig_horizon(res, figs / "horizon.png")
     fig_origins(res, figs / "origins.png")
+    fig_windows(res, figs / "windows.png")
+    fig_all_models(res, figs / "all_models.png")
+    has_acf = fig_acf(res, figs / "acf.png")
+    has_prof = fig_seasonal_profile(res, figs / "seasonal_profile.png")
 
     fc = res.forecast
     tags = [f"{int(round(l * 100))}" for l in sorted(cfg.interval_levels)]
     # ---- 1 summary
     add("# Forecast report\n")
+    add(READING_GUIDE.format(H=H))
     verdict = ("beats" if w.test_mase < nb.test_mase else "does not beat")
     add("## 1. Summary\n")
     add(f"- **Series:** {len(res.history):,} observations used ({res.history.index[0].date()} → {res.history.index[-1].date()}), "
@@ -251,8 +410,33 @@ def write_report(res, out_dir, filename="report.md"):
     add("\n" + _decisions_md(log, "config") + "\n")
 
     # ---- 3 data
-    add("## 3. Data decisions\n")
+    add("## 3. What was done to your data\n")
     add(_decisions_md(log, "data") + "\n")
+    if res.raw_head is not None:
+        add(f"**Before — the input as received** (first rows of {res.n_raw_rows:,}):\n")
+        rh = res.raw_head.reset_index() if res.raw_head.index.name else res.raw_head.copy()
+        for c in rh.columns:
+            if pd.api.types.is_datetime64_any_dtype(rh[c]):
+                full = (rh[c].dt.normalize() != rh[c]).any()
+                rh[c] = rh[c].dt.strftime("%Y-%m-%d %H:%M" if full else "%Y-%m-%d")
+        add(_md_table(rh) + "\n")
+        hh = res.history.head(6).to_frame("value")
+        hh.index = hh.index.strftime("%Y-%m-%d %H:%M" if ctx.info.unit in ("hour", "sub-hour") else "%Y-%m-%d")
+        add(f"**After — the regular series the models use** ({len(res.history):,} observations, one per `{ctx.freq}` step, no gaps):\n")
+        add(_md_table(hh.rename_axis("timestamp"), index=True) + "\n")
+    if ctx.transform.kind == "none":
+        add("**Transformation:** none, so the models see the original values.\n")
+    else:
+        sm = pd.DataFrame({"original y": ctx.y[:5], "transformed z": ctx.z[:5]}, index=ctx.index[:5].strftime("%Y-%m-%d"))
+        add(f"**Transformation:** {ctx.transform.describe()}. The models are fitted on `z`; forecasts are converted back to `y`.\n")
+        add(_md_table(sm.rename_axis("timestamp"), index=True) + "\n")
+    fams_run = [m.family for m in res.models.values() if m.family != "naive"]
+    if fams_run:
+        add("**Each model family then reshapes the data in its own way** (details in section 6):\n")
+        for f in fams_run:
+            if f in FAMILY_NOTES:
+                add(f"- **{f}:** {FAMILY_NOTES[f]['data']}")
+        add("")
 
     # ---- 4 profile
     add("## 4. What the series looks like\n")
@@ -264,13 +448,27 @@ def write_report(res, out_dir, filename="report.md"):
         add("")
     add(f"Trend strength {prof.trend_strength:.2f}; zeros {prof.zero_frac:.1%}; demand class `{prof.demand_class}`; "
         f"{prof.n_outliers} points flagged as outliers (flagged only — never modified or removed).\n")
+    if prof.outlier_dates:
+        od = pd.DataFrame(prof.outlier_dates, columns=["timestamp", "value"]).head(8)
+        od["timestamp"] = pd.to_datetime(od["timestamp"]).dt.strftime("%Y-%m-%d %H:%M")
+        add("**Most unusual observations** (flagged only; the data were not changed):\n")
+        add(_md_table(od) + "\n")
     if has_dec:
         add("![Decomposition](figures/decomposition.png)\n")
+        add("*The series is split into trend, repeating cycles and remainder. A remainder that still shows waves means structure is left unexplained.*\n")
+    if has_prof:
+        add("![Seasonal profile](figures/seasonal_profile.png)\n")
+        add("*Average shape of the main cycle; whiskers show how much each position varies from cycle to cycle.*\n")
+    if has_acf:
+        add("![ACF](figures/acf.png)\n")
+        add("*Autocorrelation: bars outside the grey band are unlikely to be chance. Slow decay means trend; spikes at the cycle length "
+            "(dotted lines) mean seasonality. The right panel shows what is left after differencing, which is what SARIMA works with.*\n")
 
     # ---- 5 evaluation
     add("## 5. How models were judged\n")
     add(_decisions_md(log, "evaluation") + "\n")
     pl = res.plan
+    add("![Windows](figures/windows.png)\n")
     add(f"Window origins (position in history): tuning {pl.tune}, selection {pl.select}, test {pl.test}.\n")
 
     # ---- 6 families
@@ -281,7 +479,12 @@ def write_report(res, out_dir, filename="report.md"):
         add(f"### 6.{list(k for k in res.models if res.models[k].family != 'naive').index(k) + 1} {m.label}\n")
         add(f"**Chosen configuration:** {m.describe()}.  \n"
             f"Tuning {getattr(m, 'tune_seconds', 0):.1f}s, backtest fitting {getattr(m, 'fit_seconds', 0):.1f}s.\n")
+        fn_ = FAMILY_NOTES.get(m.family)
+        if fn_:
+            add(f"> **What it does to the data:** {fn_['data']}\n>\n> **How it was tuned:** {fn_['opt']}\n")
         add(_decisions_md(log, m.family) + "\n")
+        fig_model_window(res, k, figs / f"{k}_pred.png")
+        add(f"![{k} predictions](figures/{k}_pred.png)\n")
         for j, d in enumerate(res.explanations.get(k, [])):
             kind = d["kind"]
             if kind == "text":
@@ -315,6 +518,8 @@ def write_report(res, out_dir, filename="report.md"):
     add("**Tie analysis on selection windows** (gap vs. best, paired t-test on per-window MASE):\n")
     tr = pd.DataFrame(res.tie_rows)[["model", "mean_mase", "gap_vs_best", "p_value", "tied"]].sort_values("mean_mase")
     add(_md_table(tr) + "\n")
+    add("![All models](figures/all_models.png)\n")
+    add("*Every candidate forecasting the same window it did not see; the starred line is the selected model.*\n")
     add("![By horizon](figures/horizon.png)\n")
     add("![Test windows](figures/origins.png)\n")
 

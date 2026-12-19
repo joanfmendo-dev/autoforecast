@@ -106,7 +106,8 @@ def find_regime_start(y: pd.Series, block: int, ratio: float, log: DecisionLog) 
 # ---------------------------------------------------------------------------------------------
 # Seasonality
 # ---------------------------------------------------------------------------------------------
-LONG_PERIOD = 400   # above this, a Fourier regression on the remainder replaces STL (speed)
+LONG_PERIOD = 400
+EXTRA_MIN_STRENGTH = 0.5      # stricter bar for periods that were not natural or declared
 
 
 def _decompose(z: np.ndarray, periods: List[float]):
@@ -259,11 +260,23 @@ def profile_series(y: pd.Series, info: FreqInfo, cfg: Config, log: DecisionLog) 
             if extra is None or n < 2 * extra:
                 break
             new = PeriodInfo(extra, f"{extra:g} steps", "detected")
+            prev_dec = dec
             usable.append(new)
             dec = run(usable)
+            key = int(round(extra)) if int(round(extra)) <= LONG_PERIOD else float(extra)
+            st = _strength(dec[2], dec[1][key]) if key in dec[1] else 0.0
+            need = max(cfg.min_seasonal_strength, EXTRA_MIN_STRENGTH)
+            if st < need:      # a periodogram peak alone is not enough: the cycle must also explain real variance
+                usable.pop()
+                dec = prev_dec
+                log.add("profile", "Extra periodicity rejected", f"period ≈ {extra:g} steps",
+                        f"periodogram peak is significant but seasonal strength is only {st:.2f} (< {need:g})",
+                        "detected periods need both a significant peak (Fisher g-test p < 0.001) and strength >= "
+                        f"{EXTRA_MIN_STRENGTH:g}; declare it in season_periods to force it")
+                break
             log.add("profile", "Extra periodicity found", f"period ≈ {extra:g} steps",
-                    "periodogram peak of the remainder is significant (Fisher g-test p < 0.001)",
-                    "peaks within 10% of an existing period or its harmonics are ignored")
+                    f"periodogram peak of the remainder is significant (Fisher g-test p < 0.001), strength {st:.2f}",
+                    "peaks within 10-20% of an existing period or its harmonics are ignored")
     if dec is not None:
         trend, seas, resid = dec
         by_key = {}

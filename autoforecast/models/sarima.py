@@ -39,6 +39,31 @@ def _kpss_d(x, maxd=2):
     return d
 
 
+def acf_pacf_orders(w, S, pmax=5, qmax=5, Pmax=2, Qmax=2):
+    """Box-Jenkins identification on a (differenced) series.
+
+    p = last significant PACF lag among 1..pmax, q = last significant ACF lag among 1..qmax; the seasonal orders look
+    at lags S, 2S, ... in the same way. Significance band is +-1.96/sqrt(n)."""
+    from statsmodels.tsa.stattools import acf, pacf
+    n = len(w)
+    nlags = int(min(max(3 * S, 20) if S > 1 else 20, n // 2 - 1))
+    a = acf(w, nlags=nlags, fft=True)
+    pa = pacf(w, nlags=nlags, method="ywm")
+    band = 1.96 / np.sqrt(n)
+
+    def last_sig(vals, upto):
+        sig = [k for k in range(1, min(upto, len(vals) - 1) + 1) if abs(vals[k]) > band]
+        return max(sig) if sig else 0
+
+    p = last_sig(pa, pmax)
+    q = last_sig(a, qmax)
+    P = Q = 0
+    if S > 1:
+        P = sum(1 for k in range(1, Pmax + 1) if k * S < len(pa) and abs(pa[k * S]) > band)
+        Q = sum(1 for k in range(1, Qmax + 1) if k * S < len(a) and abs(a[k * S]) > band)
+    return dict(p=p, q=q, P=P, Q=Q, acf=a, pacf=pa, band=band, nlags=nlags)
+
+
 class SARIMA(Model):
     family = "sarima"
     name = "sarima"
@@ -53,6 +78,7 @@ class SARIMA(Model):
         self.fourier_p = [p for p in ps[:3] if not (small and p == small[0])]
         self.K = [int(min(4 if p < 100 else 3, p // 2)) for p in self.fourier_p]
         self.candidates = []
+        self.ident = None
         self.diag = None
         self.sel_notes = {}
 
@@ -97,6 +123,12 @@ class SARIMA(Model):
         d = _kpss_d(zz)
         while d + D > 2:
             d -= 1
+        w = np.diff(zz, n=d) if d else zz
+        try:
+            self.ident = acf_pacf_orders(w, self.S)
+            self.ident["raw"] = acf_pacf_orders(z - z.mean(), self.S)
+        except Exception:
+            self.ident = None
         self.sel_notes = dict(D=D, d=d, S=self.S, fourier=[f"{p:g} (K={k})" for p, k in zip(self.fourier_p, self.K)])
         ctx.log.add("sarima", "Differencing", f"d={d}, D={D}, seasonal length S={self.S}",
                     f"seasonal strength {fs:.2f}" if self.S > 1 and ps else "no seasonal ARIMA part",
@@ -124,6 +156,19 @@ class SARIMA(Model):
             return a
 
         seeds = [(2, 2, 1, 1), (0, 0, 0, 0), (1, 0, 1, 0), (0, 1, 0, 1)] if seasonal else [(2, 2, 0, 0), (0, 0, 0, 0), (1, 0, 0, 0), (0, 1, 0, 0)]
+        if self.ident:
+            idn = self.ident
+            guess = (min(idn["p"], pmax), min(idn["q"], qmax), min(idn["P"], Pmax) if seasonal else 0,
+                     min(idn["Q"], Qmax) if seasonal else 0)
+            seeds = [guess] + [x for x in seeds if x != guess]
+            ctx.log.add("sarima", "ACF / PACF identification",
+                        f"starting guess p={guess[0]}, q={guess[1]}" + (f", P={guess[2]}, Q={guess[3]}" if seasonal else ""),
+                        f"last significant PACF lag -> p, last significant ACF lag -> q"
+                        + (f"; seasonal lags {self.S}, {2 * self.S} -> P, Q" if seasonal else "")
+                        + f" (band +-{idn['band']:.3f})",
+                        "Box-Jenkins rules on the differenced series; the guess is only the first candidate, "
+                        "the stepwise search then explores its neighbours",
+                        "fixed generic seeds only")
         for s in seeds:
             evaluate(s)
         improved = True
@@ -190,6 +235,15 @@ class SARIMA(Model):
         import pandas as pd
         from statsmodels.stats.diagnostic import acorr_ljungbox
         out = []
+        if getattr(self, "ident", None):
+            idn = self.ident
+            k = min(len(idn["acf"]) - 1, 40)
+            out.append(dict(kind="bar", title=f"ACF of the stationary series (d={self.sel_notes['d']}, D={self.sel_notes['D']})",
+                            labels=[str(j) for j in range(1, k + 1)], values=[float(v) for v in idn["acf"][1:k + 1]],
+                            signed=True, band=float(idn["band"]), vertical=True))
+            out.append(dict(kind="bar", title="PACF of the stationary series",
+                            labels=[str(j) for j in range(1, k + 1)], values=[float(v) for v in idn["pacf"][1:k + 1]],
+                            signed=True, band=float(idn["band"]), vertical=True))
         out.append(dict(kind="table", title="Candidates compared", df=pd.DataFrame(self.candidates).round(4)))
         res = np.asarray(self.model.model_["residuals"], dtype=float)
         res = res[np.isfinite(res)]
